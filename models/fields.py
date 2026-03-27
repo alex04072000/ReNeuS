@@ -10,7 +10,7 @@ from models.embedder import get_embedder
 #  function SIREN for its stronger capability for neural representation"
 class SineLayer(nn.Module):
     """sin(omega_0 * x) activation for SIREN networks."""
-    def __init__(self, omega_0=30.0):
+    def __init__(self, omega_0=1.0):
         super().__init__()
         self.omega_0 = omega_0
 
@@ -32,7 +32,7 @@ class SDFNetwork(nn.Module):
                  geometric_init=True,
                  weight_norm=True,
                  inside_outside=False,
-                 omega_0=30.0):
+                 omega_0=1.0):
         super(SDFNetwork, self).__init__()
 
         dims = [d_in] + [d_hidden for _ in range(n_layers)] + [d_out]
