@@ -5,6 +5,19 @@ import numpy as np
 from models.embedder import get_embedder
 
 
+# [ReNeuS] SIREN activation (Paper Sec 4.3, Ref [28])
+# "we replace the activation function (Softplus) with a periodic activation
+#  function SIREN for its stronger capability for neural representation"
+class SineLayer(nn.Module):
+    """sin(omega_0 * x) activation for SIREN networks."""
+    def __init__(self, omega_0=30.0):
+        super().__init__()
+        self.omega_0 = omega_0
+
+    def forward(self, x):
+        return torch.sin(self.omega_0 * x)
+
+
 # This implementation is borrowed from IDR: https://github.com/lioryariv/idr
 class SDFNetwork(nn.Module):
     def __init__(self,
@@ -18,7 +31,8 @@ class SDFNetwork(nn.Module):
                  scale=1,
                  geometric_init=True,
                  weight_norm=True,
-                 inside_outside=False):
+                 inside_outside=False,
+                 omega_0=30.0):
         super(SDFNetwork, self).__init__()
 
         dims = [d_in] + [d_hidden for _ in range(n_layers)] + [d_out]
@@ -33,6 +47,7 @@ class SDFNetwork(nn.Module):
         self.num_layers = len(dims)
         self.skip_in = skip_in
         self.scale = scale
+        self.omega_0 = omega_0
 
         for l in range(0, self.num_layers - 1):
             if l + 1 in self.skip_in:
@@ -42,32 +57,34 @@ class SDFNetwork(nn.Module):
 
             lin = nn.Linear(dims[l], out_dim)
 
-            if geometric_init:
-                if l == self.num_layers - 2:
+            if l == self.num_layers - 2:
+                # Last layer: geometric init (same as NeuS, no SIREN activation)
+                if geometric_init:
                     if not inside_outside:
                         torch.nn.init.normal_(lin.weight, mean=np.sqrt(np.pi) / np.sqrt(dims[l]), std=0.0001)
                         torch.nn.init.constant_(lin.bias, -bias)
                     else:
                         torch.nn.init.normal_(lin.weight, mean=-np.sqrt(np.pi) / np.sqrt(dims[l]), std=0.0001)
                         torch.nn.init.constant_(lin.bias, bias)
-                elif multires > 0 and l == 0:
+            else:
+                # Hidden layers: SIREN init
+                if l == 0:
+                    # First layer: U(-1/d_in, 1/d_in)
+                    torch.nn.init.uniform_(lin.weight, -1.0 / dims[l], 1.0 / dims[l])
                     torch.nn.init.constant_(lin.bias, 0.0)
-                    torch.nn.init.constant_(lin.weight[:, 3:], 0.0)
-                    torch.nn.init.normal_(lin.weight[:, :3], 0.0, np.sqrt(2) / np.sqrt(out_dim))
-                elif multires > 0 and l in self.skip_in:
-                    torch.nn.init.constant_(lin.bias, 0.0)
-                    torch.nn.init.normal_(lin.weight, 0.0, np.sqrt(2) / np.sqrt(out_dim))
-                    torch.nn.init.constant_(lin.weight[:, -(dims[0] - 3):], 0.0)
                 else:
+                    # Other hidden layers: U(-sqrt(6/d)/omega_0, sqrt(6/d)/omega_0)
+                    bound = np.sqrt(6.0 / dims[l]) / omega_0
+                    torch.nn.init.uniform_(lin.weight, -bound, bound)
                     torch.nn.init.constant_(lin.bias, 0.0)
-                    torch.nn.init.normal_(lin.weight, 0.0, np.sqrt(2) / np.sqrt(out_dim))
 
             if weight_norm:
                 lin = nn.utils.weight_norm(lin)
 
             setattr(self, "lin" + str(l), lin)
 
-        self.activation = nn.Softplus(beta=100)
+        # [ReNeuS] SIREN: sin(omega_0 * x) for hidden layers, no activation on last layer
+        self.activation = SineLayer(omega_0=omega_0)
 
     def forward(self, inputs):
         inputs = inputs * self.scale

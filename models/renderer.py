@@ -744,7 +744,7 @@ class NeuSRenderer:
         pixel_idx = torch.arange(batch_size, device=device)
         curr_o = rays_o.clone()
         curr_d = rays_d.clone()
-        curr_ior = torch.ones(batch_size, device=device)          # 1.0 = Air
+        curr_ior = torch.full((batch_size,), 1.00029, device=device)  # Air IOR (Suppl. Sec 2.1)
         curr_weight = torch.ones(batch_size, 1, device=device)    # Cumulative Fresnel weight
 
         # =====================================================================
@@ -795,7 +795,7 @@ class NeuSRenderer:
             # ----- Step 3: Volume Rendering inside container -----
             # NeuS: single render_core with z_vals from near→far
             # ReNeuS: render_core for rays INSIDE container (IOR > 1)
-            is_inside = (h_ior > 1.0)
+            is_inside = (h_ior > 1.001)  # inside container (IOR > air's 1.00029)
 
             if is_inside.any():
                 inside_sel = torch.where(is_inside)[0]
@@ -882,9 +882,9 @@ class NeuSRenderer:
             # Determine IOR transition
             ior1 = h_ior
             ior2 = torch.where(
-                ior1 == 1.0,
+                ior1 < 1.001,  # air (1.00029) → glass transition
                 torch.full_like(ior1, self.ior),
-                torch.ones_like(ior1)
+                torch.full_like(ior1, 1.00029)  # glass → air
             )
 
             # Compute Fresnel coefficient R (Eq.8-9, natural light assumption)
