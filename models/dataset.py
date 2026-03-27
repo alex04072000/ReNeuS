@@ -91,7 +91,7 @@ class Dataset:
         ], dtype=np.float32)
 
         # ── ReNeuS metadata ───────────────────────────────────────────────────
-        self.ior                 = meta.get('IOR', None)
+        self.ior                 = meta.get('IOR', None) or meta.get('ior', None)
         glass_rel                = meta.get('mesh_outside', None)
         object_rel               = meta.get('mesh_inside',  None)
         self.container_mesh_path = os.path.join(self.data_dir, glass_rel)  if glass_rel  else None
