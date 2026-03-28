@@ -393,6 +393,35 @@ class NeuSRenderer:
                 self.ray_tracer = None
 
 
+    def sample_freespace_points(self, n_points=1024, inner_ratio=0.3):
+        """
+        Sample random points inside the container but near the walls (free-space region).
+        These points should have SDF > 0 (no object surface here).
+
+        Strategy: sample points on the container mesh surface, then push them
+        inward by a random fraction (0 ~ inner_ratio) of the container radius.
+
+        Args:
+            n_points: number of points to sample
+            inner_ratio: max inward offset as fraction of container radius
+
+        Returns:
+            points: [n_points, 3] in normalized space, or None if no container mesh
+        """
+        if self.container_mesh is None:
+            return None
+
+        # Sample points on the container mesh surface
+        points_surface, face_idx = self.container_mesh.sample(n_points, return_index=True)
+        normals = self.container_mesh.face_normals[face_idx]
+
+        # Push inward along face normal by random amount
+        # Container normals point outward, so inward = -normal direction
+        offset = np.random.uniform(0.02, inner_ratio, size=(n_points, 1))
+        points_inner = points_surface - normals * offset
+
+        return torch.from_numpy(points_inner.astype(np.float32)).cuda()
+
     def render_core_outside(self, rays_o, rays_d, z_vals, sample_dist, nerf, background_rgb=None):
         """
         Render background

@@ -55,6 +55,8 @@ class Runner:
         self.mask_weight = self.conf.get_float('train.mask_weight')
         # [ReNeuS] 新增：NeuS 原版無此參數。論文 Eq.13: L = L_color + λ₁ L_trans + λ₂ L_reg
         self.trans_weight = self.conf.get_float('train.trans_weight', default=0.1)
+        self.trans_weight_end = self.conf.get_float('train.trans_weight_end', default=self.trans_weight)
+        self.freespace_weight = self.conf.get_float('train.freespace_weight', default=0.0)
         self.is_continue = is_continue
         self.mode = mode
         self.model_list = []
@@ -172,9 +174,23 @@ class Runner:
             # renderer 返回的是 sum，這裡除以 |M_in| 做 normalization
             trans_loss = render_out['trans_loss'] / mask_sum
 
+            # trans_weight: linear decay from trans_weight → trans_weight_end
+            progress = self.iter_step / self.end_iter
+            cur_trans_weight = self.trans_weight + (self.trans_weight_end - self.trans_weight) * progress
+
+            # Free-space regularization: penalize SDF < 0 near container walls
+            freespace_loss = torch.tensor(0.0, device=self.device)
+            if self.freespace_weight > 0:
+                fs_pts = self.renderer.sample_freespace_points(n_points=512, inner_ratio=0.3)
+                if fs_pts is not None:
+                    fs_sdf = self.sdf_network.sdf(fs_pts)  # (512, 1)
+                    # Penalize negative SDF: L = mean(max(0, -sdf)^2)
+                    freespace_loss = (torch.clamp(-fs_sdf, min=0.0) ** 2).mean()
+
             loss = color_fine_loss +\
                    eikonal_loss * self.igr_weight +\
-                   trans_loss * self.trans_weight
+                   trans_loss * cur_trans_weight +\
+                   freespace_loss * self.freespace_weight
 
             self.optimizer.zero_grad()
             loss.backward()
@@ -186,10 +202,12 @@ class Runner:
             self.writer.add_scalar('Loss/color_loss', color_fine_loss, self.iter_step)
             self.writer.add_scalar('Loss/eikonal_loss', eikonal_loss, self.iter_step)
             self.writer.add_scalar('Loss/trans_loss', trans_loss, self.iter_step)
+            self.writer.add_scalar('Loss/freespace_loss', freespace_loss, self.iter_step)
             self.writer.add_scalar('Statistics/s_val', s_val.mean(), self.iter_step)
             self.writer.add_scalar('Statistics/cdf', (cdf_fine[:, :1] * mask).sum() / mask_sum, self.iter_step)
             self.writer.add_scalar('Statistics/weight_max', (weight_max * mask).sum() / mask_sum, self.iter_step)
             self.writer.add_scalar('Statistics/psnr', psnr, self.iter_step)
+            self.writer.add_scalar('Statistics/trans_weight', cur_trans_weight, self.iter_step)
 
             if self.iter_step % self.report_freq == 0:
                 print(self.base_exp_dir)
@@ -396,9 +414,10 @@ class Runner:
                                         '{:0>8d}_{}_{}.png'.format(self.iter_step, i, idx)),
                            normal_img[..., i])
 
-    def render_novel_image(self, idx_0, idx_1, ratio, resolution_level):
+    def render_novel_image(self, idx_0, idx_1, ratio, resolution_level, inner_only=False):
         """
         Interpolate view between two cameras.
+        inner_only: if True, render without glass refraction (inner render).
         """
         rays_o, rays_d = self.dataset.gen_rays_between(idx_0, idx_1, ratio, resolution_level=resolution_level)
         H, W, _ = rays_o.shape
@@ -415,13 +434,18 @@ class Runner:
                                               near,
                                               far,
                                               cos_anneal_ratio=self.get_cos_anneal_ratio(),
-                                              background_rgb=background_rgb)
+                                              background_rgb=background_rgb,
+                                              extract_inner_render=inner_only)
 
-            out_rgb_fine.append(render_out['color_fine'].detach().cpu().numpy())
+            if inner_only and 'inner_color_fine' in render_out:
+                out_rgb_fine.append(render_out['inner_color_fine'].detach().cpu().numpy())
+            else:
+                out_rgb_fine.append(render_out['color_fine'].detach().cpu().numpy())
 
             del render_out
 
         img_fine = (np.concatenate(out_rgb_fine, axis=0).reshape([H, W, 3]) * 256).clip(0, 255).astype(np.uint8)
+        img_fine = img_fine[:, :, ::-1]  # RGB → BGR for cv.VideoWriter
         return img_fine
 
     def validate_mesh(self, world_space=False, resolution=64, threshold=0.0):
@@ -440,7 +464,7 @@ class Runner:
 
         logging.info('End')
 
-    def interpolate_view(self, img_idx_0, img_idx_1):
+    def interpolate_view(self, img_idx_0, img_idx_1, inner_only=False):
         images = []
         n_frames = 60
         for i in range(n_frames):
@@ -448,16 +472,18 @@ class Runner:
             images.append(self.render_novel_image(img_idx_0,
                                                   img_idx_1,
                                                   np.sin(((i / n_frames) - 0.5) * np.pi) * 0.5 + 0.5,
-                          resolution_level=4))
+                          resolution_level=4,
+                          inner_only=inner_only))
         for i in range(n_frames):
             images.append(images[n_frames - i - 1])
 
         fourcc = cv.VideoWriter_fourcc(*'mp4v')
+        suffix = '_inner' if inner_only else ''
         video_dir = os.path.join(self.base_exp_dir, 'render')
         os.makedirs(video_dir, exist_ok=True)
         h, w, _ = images[0].shape
         writer = cv.VideoWriter(os.path.join(video_dir,
-                                             '{:0>8d}_{}_{}.mp4'.format(self.iter_step, img_idx_0, img_idx_1)),
+                                             '{:0>8d}_{}_{}{}.mp4'.format(self.iter_step, img_idx_0, img_idx_1, suffix)),
                                 fourcc, 30, (w, h))
 
         for image in images:
@@ -492,7 +518,9 @@ if __name__ == '__main__':
     elif args.mode == 'validate_mesh':
         runner.validate_mesh(world_space=True, resolution=512, threshold=args.mcube_threshold)
     elif args.mode.startswith('interpolate'):  # Interpolate views given two image indices
-        _, img_idx_0, img_idx_1 = args.mode.split('_')
-        img_idx_0 = int(img_idx_0)
-        img_idx_1 = int(img_idx_1)
-        runner.interpolate_view(img_idx_0, img_idx_1)
+        parts = args.mode.split('_')
+        # interpolate_<idx0>_<idx1> or interpolate_inner_<idx0>_<idx1>
+        inner_only = 'inner' in parts
+        nums = [int(p) for p in parts if p.isdigit()]
+        img_idx_0, img_idx_1 = nums[0], nums[1]
+        runner.interpolate_view(img_idx_0, img_idx_1, inner_only=inner_only)
