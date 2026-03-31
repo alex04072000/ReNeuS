@@ -32,7 +32,8 @@ class SDFNetwork(nn.Module):
                  geometric_init=True,
                  weight_norm=True,
                  inside_outside=False,
-                 omega_0=1.0):
+                 omega_0=1.0,
+                 siren_init=False):
         super(SDFNetwork, self).__init__()
 
         dims = [d_in] + [d_hidden for _ in range(n_layers)] + [d_out]
@@ -57,10 +58,27 @@ class SDFNetwork(nn.Module):
 
             lin = nn.Linear(dims[l], out_dim)
 
-            # [ReNeuS] 論文 Sec 4.3: "The geometric MLP is initialized as [2]
-            # to be an ellipsoid-like SDF field." — 保留 NeuS 原本的 geometric init，
-            # 只換激活函數為 SIREN。
-            if geometric_init:
+            if siren_init:
+                # SIREN init for hidden layers, geometric init for last layer only
+                if l == self.num_layers - 2:
+                    # Last layer: geometric init (sphere SDF)
+                    if not inside_outside:
+                        torch.nn.init.normal_(lin.weight, mean=np.sqrt(np.pi) / np.sqrt(dims[l]), std=0.0001)
+                        torch.nn.init.constant_(lin.bias, -bias)
+                    else:
+                        torch.nn.init.normal_(lin.weight, mean=-np.sqrt(np.pi) / np.sqrt(dims[l]), std=0.0001)
+                        torch.nn.init.constant_(lin.bias, bias)
+                elif l == 0:
+                    # First hidden layer: U(-1/d_in, 1/d_in)
+                    torch.nn.init.uniform_(lin.weight, -1.0 / dims[l], 1.0 / dims[l])
+                    torch.nn.init.constant_(lin.bias, 0.0)
+                else:
+                    # Other hidden layers: U(-sqrt(6/d)/omega_0, sqrt(6/d)/omega_0)
+                    bound = np.sqrt(6.0 / dims[l]) / omega_0
+                    torch.nn.init.uniform_(lin.weight, -bound, bound)
+                    torch.nn.init.constant_(lin.bias, 0.0)
+            elif geometric_init:
+                # NeuS original geometric init for all layers
                 if l == self.num_layers - 2:
                     if not inside_outside:
                         torch.nn.init.normal_(lin.weight, mean=np.sqrt(np.pi) / np.sqrt(dims[l]), std=0.0001)

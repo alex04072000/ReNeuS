@@ -140,7 +140,7 @@ class Runner:
                 # [ReNeuS] 與 NeuS 原版差異：
                 # NeuS: background_rgb = torch.ones([1, 3])  ← 白色 [1,1,1]
                 # ReNeuS: 論文 Sec 4.3 明確 C_out = [0.8, 0.8, 0.8] (before gamma correction)
-                background_rgb = torch.tensor([[0.8, 0.8, 0.8]])
+                background_rgb = torch.tensor([[0.516, 0.516, 0.516]])
 
             # [ReNeuS Eq.14] 永遠使用真實 mask M_in（容器投影區域）
             # 論文: L_color = (1/|M_in|) Σ_{p∈M_in} ||C(p) - Ĉ(p)||
@@ -174,8 +174,10 @@ class Runner:
             # renderer 返回的是 sum，這裡除以 |M_in| 做 normalization
             trans_loss = render_out['trans_loss'] / mask_sum
 
-            # trans_weight: linear decay from trans_weight → trans_weight_end
-            progress = self.iter_step / self.end_iter
+            # trans_weight: linear decay from trans_weight → trans_weight_end,
+            # finishing at trans_weight_decay_end fraction of training (default 1.0 = full training)
+            decay_end = self.conf.get_float('train.trans_weight_decay_end', default=1.0)
+            progress = min(self.iter_step / (self.end_iter * decay_end), 1.0)
             cur_trans_weight = self.trans_weight + (self.trans_weight_end - self.trans_weight) * progress
 
             # Free-space regularization: penalize SDF < 0 near container walls
@@ -303,7 +305,7 @@ class Runner:
 
         for rays_o_batch, rays_d_batch in zip(rays_o, rays_d):
             near, far = self.dataset.near_far_from_sphere(rays_o_batch, rays_d_batch)
-            background_rgb = torch.tensor([[0.8, 0.8, 0.8]]) if self.use_white_bkgd else None
+            background_rgb = torch.tensor([[0.516, 0.516, 0.516]]) if self.use_white_bkgd else None
 
             render_out = self.renderer.render(rays_o_batch,
                                               rays_d_batch,
@@ -427,7 +429,7 @@ class Runner:
         out_rgb_fine = []
         for rays_o_batch, rays_d_batch in zip(rays_o, rays_d):
             near, far = self.dataset.near_far_from_sphere(rays_o_batch, rays_d_batch)
-            background_rgb = torch.tensor([[0.8, 0.8, 0.8]]) if self.use_white_bkgd else None
+            background_rgb = torch.tensor([[0.516, 0.516, 0.516]]) if self.use_white_bkgd else None
 
             render_out = self.renderer.render(rays_o_batch,
                                               rays_d_batch,

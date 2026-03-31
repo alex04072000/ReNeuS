@@ -534,7 +534,8 @@ class NeuSRenderer:
                     deviation_network,
                     color_network,
                     background_rgb=None,
-                    cos_anneal_ratio=0.0):
+                    cos_anneal_ratio=0.0,
+                    override_dirs=None):
         batch_size, n_samples = z_vals.shape
 
         # Section length
@@ -554,7 +555,9 @@ class NeuSRenderer:
         feature_vector = sdf_nn_output[:, 1:]
 
         gradients = sdf_network.gradient(pts).squeeze()
-        sampled_color = color_network(pts, gradients, dirs, feature_vector).reshape(batch_size, n_samples, 3)
+        # override_dirs: use a fixed direction for color network (e.g. zeros for inner render)
+        color_dirs = override_dirs.reshape(-1, 3) if override_dirs is not None else dirs
+        sampled_color = color_network(pts, gradients, color_dirs, feature_vector).reshape(batch_size, n_samples, 3)
 
         inv_s = deviation_network(torch.zeros([1, 3]))[:, :1].clip(1e-6, 1e6)           # Single parameter
         inv_s = inv_s.expand(batch_size * n_samples, 1)
@@ -741,15 +744,22 @@ class NeuSRenderer:
 
                     sample_dist_in = ((far_valid - near_valid) / self.n_samples).mean().item()
 
+                # Inner render: use zero view direction to avoid color network
+                # seeing out-of-distribution directions (trained on refracted dirs)
+                zero_dirs = torch.zeros_like(rays_d_valid[:, None, :].expand(-1, z_vals_in.shape[1], -1))
                 ret_in = self.render_core(
                     rays_o_valid, rays_d_valid, z_vals_in, sample_dist_in,
                     self.sdf_network, self.deviation_network, self.color_network,
                     background_rgb=background_rgb,
+                    override_dirs=zero_dirs,
                     cos_anneal_ratio=cos_anneal_ratio
                 )
 
                 inner_color_fine[valid_inner] = torch.clamp(ret_in['color'], 0.0, 1.0)
-                inner_color_fine = torch.pow(inner_color_fine + 1e-8, 1.0 / 2.2) # gamma correction
+
+            # Gamma correction for inner render (must be outside valid_inner.any() block
+            # so that background-only batches also get gamma applied)
+            inner_color_fine = torch.pow(inner_color_fine.clamp(0.0, 1.0) + 1e-8, 1.0 / 2.2)
 
         # =====================================================================
         # Output accumulators (fixed size, indexed by original pixel)
