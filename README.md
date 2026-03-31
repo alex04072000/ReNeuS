@@ -78,28 +78,64 @@ ReNeuS 特有欄位：
 
 ## 使用方法
 
-推薦使用 Jupyter Notebook 方式訓練（`playground_reneus.ipynb`），或直接執行：
+### 目前最佳配置
 
-### 訓練
+`confs/reneus_siren_noviewdir_w2_tw0.conf` — SIREN ω₀=2, no view direction, trans loss=0, linear 背景色。
+
+#### 訓練
 
 ```bash
 python exp_runner.py \
-    --conf ./confs/reneus.conf \
+    --conf ./confs/reneus_siren_noviewdir_w2_tw0.conf \
     --mode train \
-    --case lego_glass \
+    --case lego_Twbg \
     --gpu 0
 ```
 
-### 提取 Mesh
+#### 從 checkpoint 繼續訓練
 
 ```bash
 python exp_runner.py \
-    --conf ./confs/reneus.conf \
+    --conf ./confs/reneus_siren_noviewdir_w2_tw0.conf \
+    --mode train \
+    --case lego_Twbg \
+    --gpu 0 \
+    --is_continue
+```
+
+#### 提取 Mesh
+
+```bash
+python exp_runner.py \
+    --conf ./confs/reneus_siren_noviewdir_w2_tw0.conf \
     --mode validate_mesh \
-    --case lego_glass \
+    --case lego_Twbg \
     --is_continue \
     --mcube_threshold 0.0
 ```
+
+#### Render Novel Trajectory Video
+
+```bash
+# 完整折射渲染
+python render_video.py \
+    --conf ./confs/reneus_siren_noviewdir_w2_tw0.conf \
+    --case lego_Twbg \
+    --gpu 0 \
+    --resolution_level 2
+
+# 忽略折射的內部物體渲染
+python render_video.py \
+    --conf ./confs/reneus_siren_noviewdir_w2_tw0.conf \
+    --case lego_Twbg \
+    --gpu 0 \
+    --resolution_level 2 \
+    --inner_only
+```
+
+輸出位於 `exp/lego_Twbg/reneus_siren_noviewdir_w2_tw0/render_video/` 和 `render_video_inner/`，包含逐幀 PNG 和 `video.mp4`（fps=30）。
+
+`--resolution_level 1` 為全解析度（800x800），`2` 為半解析度（400x400）。
 
 ## 配置
 
@@ -110,9 +146,9 @@ train {
     learning_rate = 5e-4
     end_iter = 200000           # 論文: 200k iterations
     batch_size = 1024           # 論文: 1024 rays per batch
-    trans_weight = 0.1          # λ₁: Transmittance loss 權重 (Eq.13)
+    trans_weight = 0.0          # λ₁: Transmittance loss 權重 (Eq.13)，目前最佳為 0
     igr_weight = 0.1            # λ₂: Eikonal loss 權重
-    use_white_bkgd = True       # 固定背景色 C_out = [0.8, 0.8, 0.8]
+    use_white_bkgd = True       # 固定背景色 C_out (linear 0.516, gamma 後 ≈ 0.74 匹配 GT)
     show_mesh_wireframe = true  # Validation 中間格是否疊加容器 mesh 線框
 }
 
@@ -151,7 +187,7 @@ model {
 
 | 格 | 內容 |
 |---|---|
-| **最上格** （inner render） | 假設移除玻璃，直接從相機射線渲染 SDF 物體（只在容器 entry→exit 範圍採樣，margin 10%） |
+| **最上格** （inner render） | 假設移除玻璃，直接從相機射線渲染 SDF 物體（只在容器 entry→exit 範圍採樣，margin 5%） |
 | **中間格** （ReNeuS render） | 完整 ReNeuS 渲染（含折射/反射/Fresnel），可選疊加容器 mesh 線框 |
 | **最下格** （GT） | Ground truth 訓練圖像 |
 
@@ -160,7 +196,7 @@ model {
 ```
 Camera Ray → [GPU ray-mesh intersection]
                     ↓ (hit)               ↓ (miss)
-             [容器 entry/exit]         → 背景色 [0.8, 0.8, 0.8]
+             [容器 entry/exit]         → 背景色 [0.516, 0.516, 0.516] (linear)
                     ↓
         [Volume Render: 0 → exit_dist]
                     ↓
@@ -173,9 +209,9 @@ Camera Ray → [GPU ray-mesh intersection]
 
 ### SDF 網路架構 (SIREN)
 
-- **隱藏層** (lin0 ~ lin{N-2})：`SineLayer`，激活函數 `sin(ω₀ · Wx + b)`，`ω₀=30`
-  - 第一層：均勻初始化 `U(-1/d_in, 1/d_in)`
-  - 其他層：均勻初始化 `U(-√(6/d)/ω₀, √(6/d)/ω₀)`
+- **隱藏層** (lin0 ~ lin{N-2})：`SineLayer`，激活函數 `sin(ω₀ · Wx + b)`，**ω₀=2**（目前最佳）
+  - 使用 NeuS geometric init（非 SIREN 原版 init），因為需要球形 SDF 先驗
+  - ω₀=2 提供適度非線性；ω₀≥5 會與 geometric init 衝突導致崩塌
 - **最後一層** (lin{N-1})：普通 `nn.Linear` + geometric initialization（球形 bias）
 - **無 Softplus/ReLU**：SIREN 的 sin 激活本身連續且有解析梯度
 
