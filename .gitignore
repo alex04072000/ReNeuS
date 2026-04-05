@@ -154,3 +154,12 @@ data
 public_data
 exp
 tmp
+
+# Datasets and papers (too large for git)
+preprocess_custom_data/
+*.pdf
+*.zip
+
+# Training / render logs
+training_*.log
+render_*.log
